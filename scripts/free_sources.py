@@ -16,8 +16,8 @@ import re
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import List, Optional, Set
 
 
 @dataclass
@@ -28,6 +28,7 @@ class NewsSample:
     url: Optional[str] = None
     published_at: Optional[str] = None    # ISO8601 字符串
     ticker: Optional[str] = None
+    source_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -37,10 +38,68 @@ class NewsSample:
             "url": self.url,
             "published_at": self.published_at,
             "ticker": self.ticker,
+            "source_id": self.source_id,
         }
 
 
-def fetch_yfinance_news(ticker: str, max_items: int = 20) -> List[NewsSample]:
+def _nested_value(value, *keys):
+    """Read the first useful scalar from yfinance's old or nested payloads."""
+    if not isinstance(value, dict):
+        return value
+    for key in keys:
+        candidate = value.get(key)
+        if candidate not in (None, ""):
+            return candidate
+    return None
+
+
+def _published_at(value) -> Optional[str]:
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=timezone.utc).isoformat()
+    return str(value) if value else None
+
+
+def _ticker_aliases(yf, ticker: str) -> Set[str]:
+    """Resolve conservative company-name aliases for relevance filtering."""
+    aliases = {ticker.lower()}
+    try:
+        quotes = yf.Search(ticker, max_results=5).quotes
+    except Exception:
+        return aliases
+    if not isinstance(quotes, list):
+        return aliases
+    for quote in quotes:
+        if str(quote.get("symbol", "")).upper() != ticker.upper():
+            continue
+        for key in ("shortname", "longname"):
+            name = str(quote.get(key) or "").strip().lower()
+            if not name:
+                continue
+            aliases.add(name)
+            core = re.sub(
+                r"\s+(?:inc\.?|corp\.?|corporation|company|co\.?|ltd\.?)$", "", name
+            ).strip()
+            if len(core) >= 3:
+                aliases.add(core)
+    return aliases
+
+
+def _matches_ticker(text: str, aliases: Set[str]) -> bool:
+    lowered = text.lower()
+    for alias in aliases:
+        if len(alias) <= 5 and alias.isalnum():
+            if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", lowered):
+                return True
+        elif alias in lowered:
+            return True
+    return False
+
+
+def fetch_yfinance_news(
+    ticker: str,
+    max_items: int = 20,
+    filter_relevance: bool = True,
+) -> List[NewsSample]:
     """从 yfinance 拉某 ticker 的新闻条目。
 
     yfinance 的 .news 接口是公开免费的（实际上是 Yahoo Finance 内部 API），
@@ -55,26 +114,47 @@ def fetch_yfinance_news(ticker: str, max_items: int = 20) -> List[NewsSample]:
     except ImportError as e:
         raise ImportError("yfinance 未装。pip install yfinance") from e
 
+    if max_items < 1:
+        return []
+    ticker = ticker.strip().upper()
+    if not ticker:
+        raise ValueError("ticker 不能为空")
+
     t = yf.Ticker(ticker)
     raw = t.news or []
+    aliases = _ticker_aliases(yf, ticker) if filter_relevance else set()
     out = []
-    for item in raw[:max_items]:
-        # yfinance 字段名在不同版本里有差异，做兼容
-        title = item.get("title") or item.get("headline") or ""
-        link = item.get("link") or item.get("url")
-        publisher = item.get("publisher") or item.get("source") or "Yahoo"
-        ts = item.get("providerPublishTime") or item.get("pubDate")
-        published = (datetime.fromtimestamp(ts).isoformat()
-                     if isinstance(ts, (int, float)) else
-                     (str(ts) if ts else None))
+    seen = set()
+    for item in raw:
+        # Current yfinance wraps article fields in ``content``; older releases
+        # returned a flat dictionary. Keep both contracts explicit.
+        content = item.get("content") if isinstance(item.get("content"), dict) else item
+        title = content.get("title") or content.get("headline") or ""
+        summary = content.get("summary") or content.get("description") or title
+        link = _nested_value(content.get("canonicalUrl"), "url")
+        link = link or _nested_value(content.get("clickThroughUrl"), "url")
+        link = link or content.get("link") or content.get("url")
+        publisher = _nested_value(content.get("provider"), "displayName", "name")
+        publisher = publisher or content.get("publisher") or content.get("source") or "Yahoo"
+        ts = content.get("providerPublishTime") or content.get("pubDate")
+        source_id = str(content.get("id") or item.get("id") or "") or None
         if not title:
             continue
+        if filter_relevance and not _matches_ticker(f"{title}\n{summary}\n{link or ''}", aliases):
+            continue
+        identity = source_id or link or title
+        if identity in seen:
+            continue
+        seen.add(identity)
         out.append(NewsSample(
             title=title,
-            text=title,  # yfinance 不返回正文
+            text=summary,
             source=f"yfinance:{publisher}",
-            url=link, published_at=published, ticker=ticker.upper(),
+            url=link, published_at=_published_at(ts), ticker=ticker,
+            source_id=source_id,
         ))
+        if len(out) >= max_items:
+            break
     return out
 
 
@@ -104,6 +184,12 @@ def fetch_rss(url: str, max_items: int = 20, timeout: float = 15.0
     ------
     RuntimeError : HTTP 失败 / 返回不是 RSS
     """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("RSS URL 必须是带主机名的 http/https 地址")
+    if parsed.hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("RSS URL 不允许指向本机")
+
     req = urllib.request.Request(
         url, headers={"User-Agent": "FinanceNLP-Dataset-Builder/2.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -113,7 +199,7 @@ def fetch_rss(url: str, max_items: int = 20, timeout: float = 15.0
     if not items_raw:
         raise RuntimeError(f"RSS 没解析出任何 <item>：{url}")
 
-    host = urllib.parse.urlparse(url).hostname or "rss"
+    host = parsed.hostname or "rss"
     out = []
     for item_block in items_raw[:max_items]:
         fields: dict = {}

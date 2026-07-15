@@ -104,14 +104,14 @@ class DataProcessor:
     
     def _extract_text(self, item: Dict[str, Any]) -> str:
         """从数据项中提取文本"""
-        if "content" in item:
-            return item.get("content", "")
-        elif "text" in item:
-            return item.get("text", "")
-        elif "title" in item:
-            return item.get("title", "") + " " + item.get("content", "")
-        elif "document_text" in item:
-            return item.get("document_text", "")
+        title = item.get("title") if isinstance(item.get("title"), str) else ""
+        content = item.get("content") if isinstance(item.get("content"), str) else ""
+        if title or content:
+            return " ".join(part for part in (title, content) if part).strip()
+        for key in ("text", "document_text"):
+            value = item.get(key)
+            if isinstance(value, str) and value:
+                return value
         return ""
     
     def _simhash(self, text: str) -> int:
@@ -340,6 +340,7 @@ class DataProcessor:
         negative_words = [
             "loss", "decline", "drop", "fall", "miss", "underperform", "bearish",
             "sell", "downgrade", "negative", "weak", "fail", "risk", "warning",
+            "plummet", "disappointing",
             "下跌", "亏损", "下滑", "利空", "卖出", "风险", "警告"
         ]
         

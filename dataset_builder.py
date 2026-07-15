@@ -27,7 +27,8 @@ class DatasetBuilder:
         self,
         output_dir: str = "./datasets",
         format: str = "parquet",
-        compress: bool = True
+        compress: bool = True,
+        random_seed: int = 42,
     ):
         """
         初始化数据集构建器
@@ -42,6 +43,7 @@ class DatasetBuilder:
         
         self.format = format
         self.compress = compress
+        self.random_seed = random_seed
         
         logger.info(f"DatasetBuilder 初始化完成 - 输出目录：{self.output_dir}")
     
@@ -93,7 +95,8 @@ class DatasetBuilder:
     def _split_data(
         self,
         data: List[Dict[str, Any]],
-        split: Dict[str, float]
+        split: Dict[str, float],
+        seed: Optional[int] = None,
     ) -> Dict[str, List[Dict[str, Any]]]:
         """
         划分数据集
@@ -105,29 +108,33 @@ class DatasetBuilder:
         Returns:
             划分后的数据集
         """
+        import math
         import random
+
+        if not split or any(not isinstance(v, (int, float)) or v <= 0 for v in split.values()):
+            raise ValueError("split 比例必须是正数")
+        if not math.isclose(sum(split.values()), 1.0, rel_tol=0, abs_tol=1e-9):
+            raise ValueError("split 比例之和必须等于 1")
         
         # 随机打乱
         shuffled = data.copy()
-        random.shuffle(shuffled)
+        random.Random(self.random_seed if seed is None else seed).shuffle(shuffled)
         
         total = len(shuffled)
         splits = {}
         
         start_idx = 0
-        for split_name, ratio in split.items():
-            if split_name == "test":
-                # 最后一部分包含所有剩余数据
-                end_idx = total
-            else:
-                end_idx = start_idx + int(total * ratio)
+        items = list(split.items())
+        for position, (split_name, ratio) in enumerate(items):
+            end_idx = total if position == len(items) - 1 else start_idx + int(total * ratio)
             
             splits[split_name] = shuffled[start_idx:end_idx]
             start_idx = end_idx
         
         # 记录划分信息
         for split_name, split_data in splits.items():
-            logger.info(f"数据集划分 - {split_name}: {len(split_data)} 条 ({len(split_data)/total*100:.1f}%)")
+            pct = len(split_data) / total * 100 if total else 0
+            logger.info(f"数据集划分 - {split_name}: {len(split_data)} 条 ({pct:.1f}%)")
         
         return splits
     
@@ -195,11 +202,6 @@ class DatasetBuilder:
             logger.warning("数据为空，跳过 CSV 导出")
             return str(output_path)
         
-        # 获取所有字段
-        all_fields = set()
-        for item in data:
-            all_fields.update(item.keys())
-        
         # 展平嵌套字段
         flattened_data = []
         for item in data:
@@ -216,7 +218,7 @@ class DatasetBuilder:
         
         # 写入 CSV
         with open(output_path, 'w', newline='', encoding='utf-8') as f:
-            fieldnames = sorted(all_fields)
+            fieldnames = sorted({key for item in flattened_data for key in item})
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows(flattened_data)

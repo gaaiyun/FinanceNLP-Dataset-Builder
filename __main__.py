@@ -25,7 +25,11 @@ def cmd_collect(args) -> int:
             sys.stderr.write("[error] yfinance 源需要 --ticker\n")
             return 1
         try:
-            items = fetch_yfinance_news(args.ticker, max_items=args.max)
+            items = fetch_yfinance_news(
+                args.ticker,
+                max_items=args.max,
+                filter_relevance=not getattr(args, "allow_unrelated", False),
+            )
         except ImportError as e:
             sys.stderr.write(f"[error] {e}\n")
             return 2
@@ -41,6 +45,9 @@ def cmd_collect(args) -> int:
     else:  # synthetic
         items = synthetic_samples(n=args.max, seed=args.seed)
 
+    if not items and args.source != "synthetic":
+        sys.stderr.write("[error] 真实数据源返回 0 条，未生成空数据集\n")
+        return 4
     sys.stderr.write(f"[ok] 拉到 {len(items)} 条样本\n")
     payload = [s.to_dict() for s in items]
     if args.output:
@@ -64,30 +71,40 @@ def cmd_label(args) -> int:
     # 读输入
     if args.input:
         lines = Path(args.input).read_text(encoding="utf-8").splitlines()
-        # 支持 JSONL（取 text 或 title 字段）
-        texts = []
-        for line in lines:
+        records = []
+        for line_number, line in enumerate(lines, start=1):
             line = line.strip()
             if not line:
                 continue
             try:
                 obj = json.loads(line)
-                texts.append(obj.get("text") or obj.get("title") or "")
+                if not isinstance(obj, dict):
+                    sys.stderr.write(f"[error] 第 {line_number} 行 JSON 必须是 object\n")
+                    return 1
+                records.append(obj)
             except json.JSONDecodeError:
-                texts.append(line)  # 纯文本一行一条
-        texts = [t for t in texts if t]
+                records.append({"text": line, "source": "plain-text"})
+        records = [r for r in records if r.get("text") or r.get("content") or r.get("title")]
     else:
         sys.stderr.write("[error] 需要 --input <file>\n")
         return 1
 
     # 选 schema
-    if args.preset in PRESETS:
+    if args.schema_json:
+        try:
+            scheme = LabelScheme(fields=json.loads(args.schema_json),
+                                 description=args.schema_desc or "")
+        except (json.JSONDecodeError, ValueError) as e:
+            sys.stderr.write(f"[error] 非法 schema：{e}\n")
+            return 1
+    elif args.preset in PRESETS:
         scheme = PRESETS[args.preset]
-    elif args.schema_json:
-        scheme = LabelScheme(fields=json.loads(args.schema_json),
-                             description=args.schema_desc or "")
     else:
         sys.stderr.write(f"[error] 用 --preset {list(PRESETS)} 或 --schema-json\n")
+        return 1
+
+    if not records:
+        sys.stderr.write("[error] 输入中没有可标注的文本记录\n")
         return 1
 
     client = LLMClient(backend=args.backend)
@@ -99,8 +116,8 @@ def cmd_label(args) -> int:
         return 2
 
     labeler = LLMLabeler(llm_client=client)
-    sys.stderr.write(f"[info] 用 {client.backend} ({client.model}) 标 {len(texts)} 条...\n")
-    samples = labeler.label_batch(texts, scheme, skip_errors=True)
+    sys.stderr.write(f"[info] 用 {client.backend} ({client.model}) 标 {len(records)} 条...\n")
+    samples = labeler.label_records(records, scheme, skip_errors=True)
 
     payload = [s.to_dict() for s in samples]
     if args.output:
@@ -112,6 +129,10 @@ def cmd_label(args) -> int:
     else:
         for d in payload[:5]:
             print(json.dumps(d, ensure_ascii=False, indent=2))
+    errors = sum(sample.error is not None for sample in samples)
+    if errors:
+        sys.stderr.write(f"[warn] {errors}/{len(samples)} 条标注失败，已保留错误状态\n")
+        return 4
     return 0
 
 
@@ -125,18 +146,21 @@ def cmd_pipeline(args) -> int:
     coll_args = argparse.Namespace(
         source=args.source, ticker=args.ticker, url=args.url,
         max=args.max, seed=args.seed, output=tmp.name,
+        allow_unrelated=getattr(args, "allow_unrelated", False),
     )
-    code = cmd_collect(coll_args)
-    if code != 0:
-        return code
+    try:
+        code = cmd_collect(coll_args)
+        if code != 0:
+            return code
 
-    # label 到最终输出
-    label_args = argparse.Namespace(
-        input=tmp.name, preset=args.preset,
-        schema_json=args.schema_json, schema_desc=args.schema_desc,
-        backend=args.backend, output=args.output,
-    )
-    return cmd_label(label_args)
+        label_args = argparse.Namespace(
+            input=tmp.name, preset=args.preset,
+            schema_json=args.schema_json, schema_desc=args.schema_desc,
+            backend=args.backend, output=args.output,
+        )
+        return cmd_label(label_args)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def cmd_list_presets(args) -> int:
@@ -159,6 +183,11 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--source", default="synthetic",
                     choices=["yfinance", "rss", "synthetic"])
     sp.add_argument("--ticker")
+    sp.add_argument(
+        "--allow-unrelated",
+        action="store_true",
+        help="保留 Yahoo 返回的泛市场新闻；默认只保留与 ticker 匹配的条目",
+    )
     sp.add_argument("--url", help="RSS feed URL")
     sp.add_argument("--max", type=int, default=10)
     sp.add_argument("--seed", type=int, default=42)
@@ -179,6 +208,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--source", default="synthetic",
                     choices=["yfinance", "rss", "synthetic"])
     sp.add_argument("--ticker")
+    sp.add_argument("--allow-unrelated", action="store_true")
     sp.add_argument("--url")
     sp.add_argument("--max", type=int, default=10)
     sp.add_argument("--seed", type=int, default=42)

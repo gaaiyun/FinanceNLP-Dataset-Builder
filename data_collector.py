@@ -203,41 +203,34 @@ class DataCollector:
         symbols: List[str],
         days: int
     ) -> List[Dict[str, Any]]:
-        """从 Yahoo Finance 采集新闻（使用 yfinance 库）"""
+        """从 Yahoo Finance 采集新闻，复用当前 yfinance schema 适配器。"""
         try:
-            import yfinance as yf
+            from scripts.free_sources import fetch_yfinance_news
         except ImportError:
-            logger.warning("yfinance 未安装，跳过 Yahoo Finance 新闻采集")
+            logger.warning("yfinance 适配器不可用，跳过 Yahoo Finance 新闻采集")
             return []
         
         all_news = []
         
         for symbol in symbols:
             try:
-                stock = yf.Ticker(symbol)
-                news_items = stock.news
-                
-                for item in news_items:
-                    # 检查日期
-                    pub_time = datetime.fromtimestamp(item.get("providerPublishTime", 0))
-                    if (datetime.now() - pub_time).days > days:
-                        continue
-                    
+                samples = fetch_yfinance_news(symbol, max_items=100)
+                for item in samples:
                     news = {
-                        "id": f"yahoo_{symbol}_{item.get('uuid', '')}",
+                        "id": f"yahoo_{symbol}_{item.source_id or item.url or item.title}",
                         "type": "news",
-                        "title": item.get("title", ""),
-                        "content": item.get("summary", ""),
+                        "title": item.title,
+                        "content": item.text,
                         "source": "yahoo",
                         "symbols": [symbol],
-                        "published_at": pub_time.isoformat(),
-                        "url": item.get("link", ""),
-                        "publisher": item.get("publisher", ""),
+                        "published_at": item.published_at,
+                        "url": item.url,
+                        "publisher": item.source.removeprefix("yfinance:"),
                         "language": self.language
                     }
                     all_news.append(news)
                 
-                logger.info(f"从 Yahoo Finance 采集 {symbol} 新闻 {len(news_items)} 条")
+                logger.info(f"从 Yahoo Finance 采集 {symbol} 相关新闻 {len(samples)} 条")
                 
             except Exception as e:
                 logger.error(f"采集 Yahoo Finance 新闻失败 ({symbol}): {str(e)}")
@@ -275,38 +268,10 @@ class DataCollector:
         quarters: List[str] = None,
         years: List[int] = None
     ) -> List[Dict[str, Any]]:
-        """从 SEC EDGAR 采集财报"""
-        if quarters is None:
-            quarters = ["Q1", "Q2", "Q3", "Q4"]
-        if years is None:
-            years = [datetime.now().year, datetime.now().year - 1]
-        
-        all_earnings = []
-        
-        for symbol in symbols:
-            for year in years:
-                for quarter in quarters:
-                    try:
-                        # 简化实现：实际应该调用 SEC EDGAR API
-                        earning = {
-                            "id": f"sec_{symbol}_{year}_{quarter}",
-                            "type": "earnings",
-                            "symbol": symbol,
-                            "quarter": quarter,
-                            "year": year,
-                            "filing_date": f"{year}-{self._quarter_to_month(quarter)}-15",
-                            "document_text": f"[{symbol} {year} {quarter} Earnings Report]",
-                            "sections": {},
-                            "metrics": {},
-                            "source": "sec_edgar",
-                            "language": "en"
-                        }
-                        all_earnings.append(earning)
-                        
-                    except Exception as e:
-                        logger.error(f"采集 SEC 财报失败 ({symbol} {year} {quarter}): {str(e)}")
-        
-        return all_earnings
+        """SEC EDGAR 尚未实现；拒绝返回伪造的财报占位记录。"""
+        raise NotImplementedError(
+            "SEC EDGAR 真实采集尚未实现；请勿把旧版占位记录用于研究或训练"
+        )
     
     def _quarter_to_month(self, quarter: str) -> str:
         """季度转月份"""

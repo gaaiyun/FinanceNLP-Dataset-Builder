@@ -26,6 +26,7 @@ ENV/
 .idea/
 *.swp
 *.swo
+*.stackdump
 .DS_Store
 Thumbs.db
 
@@ -48,3 +49,7 @@ logs/
 outputs/
 output/
 reports/*.html
+datasets/
+test_output/
+test_datasets/
+test_integration/

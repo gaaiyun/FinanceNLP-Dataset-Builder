@@ -60,7 +60,7 @@ def test_fetch_yfinance_news_parses_items():
     mock_yf = MagicMock()
     mock_yf.Ticker.return_value.news = fake_yf_news
     with patch.dict("sys.modules", {"yfinance": mock_yf}):
-        items = fetch_yfinance_news("AAPL", max_items=5)
+        items = fetch_yfinance_news("AAPL", max_items=5, filter_relevance=False)
     assert len(items) == 2
     assert items[0].title == "Apple Q3 Earnings"
     assert items[0].ticker == "AAPL"
@@ -75,7 +75,7 @@ def test_fetch_yfinance_skips_items_without_title():
     mock_yf = MagicMock()
     mock_yf.Ticker.return_value.news = fake_yf_news
     with patch.dict("sys.modules", {"yfinance": mock_yf}):
-        items = fetch_yfinance_news("AAPL")
+        items = fetch_yfinance_news("AAPL", filter_relevance=False)
     assert len(items) == 1
     assert items[0].title == "Valid News"
 
@@ -98,8 +98,43 @@ def test_fetch_yfinance_max_items_caps_count():
     mock_yf = MagicMock()
     mock_yf.Ticker.return_value.news = fake
     with patch.dict("sys.modules", {"yfinance": mock_yf}):
-        items = fetch_yfinance_news("AAPL", max_items=7)
+        items = fetch_yfinance_news("AAPL", max_items=7, filter_relevance=False)
     assert len(items) == 7
+
+
+def test_fetch_yfinance_nested_schema_filters_unrelated_items():
+    fake_yf_news = [
+        {
+            "id": "irrelevant",
+            "content": {
+                "title": "PayPal takeover talks continue",
+                "summary": "PYPL may receive an offer.",
+                "provider": {"displayName": "Yahoo Finance"},
+                "canonicalUrl": {"url": "https://example.com/paypal"},
+                "pubDate": "2026-07-15T10:00:00Z",
+            },
+        },
+        {
+            "id": "apple-1",
+            "content": {
+                "title": "Apple considers an AI chip acquisition",
+                "summary": "Apple is evaluating several chip startups.",
+                "provider": {"displayName": "Reuters"},
+                "canonicalUrl": {"url": "https://example.com/apple"},
+                "pubDate": "2026-07-15T11:00:00Z",
+            },
+        },
+    ]
+    mock_yf = MagicMock()
+    mock_yf.Ticker.return_value.news = fake_yf_news
+    mock_yf.Search.return_value.quotes = [
+        {"symbol": "AAPL", "shortname": "Apple Inc.", "longname": "Apple Inc."}
+    ]
+    with patch.dict("sys.modules", {"yfinance": mock_yf}):
+        items = fetch_yfinance_news("AAPL", max_items=3)
+    assert [item.source_id for item in items] == ["apple-1"]
+    assert items[0].url == "https://example.com/apple"
+    assert items[0].published_at == "2026-07-15T11:00:00Z"
 
 
 # --- RSS ---------------------------------------------------------------------
