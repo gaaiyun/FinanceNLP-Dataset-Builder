@@ -1,188 +1,182 @@
-# FinanceNLP-Dataset-Builder
+# FinanceNLP Dataset Builder
 
-金融 NLP 数据集构建工具：免 API key 数据源 + LLM 自定义标签 + 现有 v1 处理管线。
+一个面向小型研究、课程实验和原型验证的金融文本数据集构建器。当前主路径把三件事连在一起：
 
-v1 已有相对完整的采集（Finnhub / NewsAPI / SEC EDGAR）、处理（SimHash 去重、
-规则情感、实体识别）、构建（JSONL / Parquet / HuggingFace）三层模块。v2 在
-不破坏 v1 的前提下加了两件**开箱可用**的东西：
+1. 从 yfinance、RSS 或本地合成样本取得文本；
+2. 用可声明的 schema 调用 LLM 生成结构化标签；
+3. 保留来源元数据，并以确定性规则切分、导出数据集。
 
-1. **免 API key 的数据源**：v1 几个源全都要付费 key，对教学 / demo / 个人玩家
-   不友好。v2 加 yfinance news（免费、无 key、自带限流）+ 通用 RSS 解析（不依赖
-   `feedparser` 包）+ 合成数据。
-2. **LLM 自定义标签**：v1 内置 FinBERT 三分类情感是固定 schema。v2 允许用户
-   用一句话定义标签字段（"标 sentiment + event_type + 涉及公司"），LLM 按 schema
-   一次返回结构化 JSON。
+项目同时保留早期的 `FinanceNLPBuilder` 处理管线，但不会把占位实现写成已经可用的功能。
 
-## v2 新增模块
+## 当前可用能力
 
-| 模块 | 干什么 |
-|---|---|
-| `scripts/free_sources.py` | `fetch_yfinance_news(ticker)` / `fetch_rss(url)` / `synthetic_samples(n)`：三个免 key 数据源，统一返回 `NewsSample` |
-| `scripts/llm_labeler.py` | `LabelScheme` 自定义字段方案 + `LLMLabeler` 调 LLM 标 + JSON 解析与 schema 校验。内置 `sentiment_3way` / `event_type` 两个 preset |
-| `__main__.py` | CLI：`collect` / `label` / `pipeline` / `list-presets` |
-| `tests/test_*.py` | 42 个新测试，全部 mock，70ms 跑完 |
+| 能力 | 当前状态 |
+| --- | --- |
+| yfinance 新闻 | 支持当前嵌套 payload 与旧扁平格式；默认按 ticker/公司名过滤无关新闻 |
+| RSS 2.0 | 使用标准库解析 `<item>`，不依赖 API key |
+| 合成样本 | 固定 seed，可用于离线演示和测试，不可作为研究证据 |
+| LLM 自定义标签 | 支持 OpenAI、Anthropic、DeepSeek；保留模型、schema、原记录和错误状态 |
+| 标签约束 | 支持枚举、`str`、`list[str]`、`float[a-b]`、`int[a-b]` |
+| 数据切分 | seed 固定、比例校验、全部样本恰好进入一个 split |
+| 导出 | JSON、JSONL、CSV、Parquet、HuggingFace Dataset；嵌套 CSV 字段会展开 |
+| v1 规则处理 | SimHash 去重、文本标准化、规则情感、简易实体和关键词提取 |
 
-## v1 仍保留（不动）
+## 不能误解的边界
 
-| 模块 | 干什么 |
-|---|---|
-| `data_collector.py` | Finnhub / NewsAPI / Yahoo Finance / SEC EDGAR / Twitter / Reddit 采集 |
-| `data_processor.py` | SimHash 去重、规则情感、命名实体识别、关键词 |
-| `dataset_builder.py` | JSONL / Parquet / HuggingFace 导出，train/val/test 切分 |
-| `__init__.py` | 顶层 `FinanceNLPBuilder` 一体化入口 |
-| `examples.py` / `quickstart.py` / `test_simple.py` | v1 示例和冒烟测试 |
+- `SEC EDGAR` 真实下载与解析尚未实现。旧代码曾生成虚假的财报占位记录；现在会明确抛出 `NotImplementedError`。
+- Finnhub、NewsAPI、Twitter、Reddit 适配器仍在，但本轮没有做真实凭据集成测试，不能据此宣称稳定可用。
+- LLM 路径由 mock 覆盖，尚未用真实付费请求做质量、成本和限流验证。模型标签必须经过抽样复核、校准和任务外测试。
+- yfinance 是非正式 Yahoo 接口，没有 SLA。默认相关性过滤能去掉明显错配新闻，但也可能漏掉没有证券代码或公司名称的相关文章。
+- RSS 解析器面向 RSS 2.0，不支持 Atom；URL 校验不能替代受控网络环境中的 SSRF 防护。
 
 ## 安装
 
+完整安装：
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+```
 
-# 可选：v2 用 yfinance 数据源
-pip install yfinance
+只使用免 key CLI 时可按需安装：
 
-# 可选：v2 用 LLM 标注
-pip install openai      # openai / deepseek
-pip install anthropic
+```bash
+python -m pip install yfinance
+```
+
+LLM 标注再安装对应 SDK：
+
+```bash
+python -m pip install openai      # OpenAI 或 DeepSeek
+python -m pip install anthropic   # Anthropic
+```
+
+API key 只通过环境变量提供，不写入数据集或仓库：
+
+```text
+OPENAI_API_KEY
+DEEPSEEK_API_KEY
+ANTHROPIC_API_KEY
 ```
 
 ## 快速开始
 
-### v2 入口：免 key 数据 + LLM 标注
+### 采集
 
 ```bash
-# 1. 列内置标签 preset
-python __main__.py list-presets
+# 离线查看数据格式
+python __main__.py collect --source synthetic --max 5
 
-# 2. 拉合成数据看看格式
-python __main__.py collect --source synthetic --max 5 -o data.jsonl
-
-# 3. 从 yfinance 抓真实新闻
+# 抓取 AAPL 相关新闻；默认过滤 Yahoo 返回的泛市场新闻
 python __main__.py collect --source yfinance --ticker AAPL --max 10 -o aapl.jsonl
 
-# 4. 从 RSS 抓
+# 如需保留 Yahoo 原始泛市场流，必须显式开启
+python __main__.py collect --source yfinance --ticker AAPL --allow-unrelated --max 10
+
+# RSS 2.0
 python __main__.py collect --source rss \
-    --url https://feeds.bloomberg.com/markets/news.rss --max 20 -o bloomberg.jsonl
-
-# 5. 用 LLM 给 jsonl 数据按 preset 打标签（需 DEEPSEEK_API_KEY）
-python __main__.py label --input aapl.jsonl --preset sentiment_3way \
-    --backend deepseek -o labeled.jsonl
-
-# 6. 自定义标签 schema
-python __main__.py label --input aapl.jsonl \
-    --schema-json '{"sentiment":["positive","negative","neutral"],"event_type":["earnings","M&A","other"],"impact_score":"float[0-1]"}' \
-    --schema-desc "金融新闻情绪 + 事件类型 + 影响力分数" \
-    -o labeled.jsonl
-
-# 7. 一条龙：collect → label
-python __main__.py pipeline --source synthetic --max 6 \
-    --preset event_type --backend deepseek -o dataset.jsonl
+  --url https://feeds.bloomberg.com/markets/news.rss --max 20 -o market.jsonl
 ```
 
-### 库调用
+真实数据源返回 0 条时，CLI 返回非零退出码，不生成看似成功的空数据集。
+
+### 自定义标签
+
+```bash
+# 查看内置 schema
+python __main__.py list-presets
+
+# 使用 preset
+python __main__.py label --input aapl.jsonl \
+  --preset sentiment_3way --backend deepseek -o labeled.jsonl
+
+# 自定义字段；schema-json 优先于 preset
+python __main__.py label --input aapl.jsonl \
+  --schema-json '{"sentiment":["positive","negative","neutral"],"event_type":["earnings","M&A","other"],"impact_score":"float[0-1]"}' \
+  --schema-desc "金融新闻情绪、事件类型和影响强度" \
+  --backend deepseek -o labeled.jsonl
+```
+
+输出不会丢掉输入来源。每条记录包含：
+
+```json
+{
+  "text": "...",
+  "labels": {"sentiment": "positive", "impact_score": 0.75},
+  "backend": "llm:deepseek",
+  "model": "deepseek-chat",
+  "schema": {"sentiment": ["positive", "negative", "neutral"], "impact_score": "float[0-1]"},
+  "metadata": {"source": "yfinance:Reuters", "url": "https://...", "ticker": "AAPL"},
+  "error": null
+}
+```
+
+某条 LLM 输出解析失败时，批处理保留该条及错误状态，并返回非零退出码；不会静默丢弃。
+
+### 一条龙
+
+```bash
+python __main__.py pipeline --source synthetic --max 6 \
+  --preset event_type --backend deepseek -o dataset.jsonl
+```
+
+临时采集文件在流程结束后自动删除。
+
+## Python 接口
 
 ```python
-# 免 key 拉数据
-from scripts.free_sources import fetch_yfinance_news, fetch_rss
+from scripts.free_sources import fetch_yfinance_news
+from scripts.llm_labeler import LabelScheme, LLMClient, LLMLabeler
 
-news = fetch_yfinance_news("AAPL", max_items=20)
-rss_items = fetch_rss("https://feeds.bloomberg.com/markets/news.rss")
-
-# LLM 标注
-from scripts.llm_labeler import LLMClient, LLMLabeler, LabelScheme
-
+records = fetch_yfinance_news("AAPL", max_items=20)
 scheme = LabelScheme(
     fields={
         "sentiment": ["positive", "negative", "neutral"],
-        "affected_companies": "list[str]",
+        "event_type": ["earnings", "M&A", "regulatory", "product", "macro", "other"],
         "impact_score": "float[0-1]",
     },
-    description="金融新闻三维标注",
+    description="金融新闻事件标注",
 )
-
 labeler = LLMLabeler(LLMClient(backend="deepseek"))
-samples = labeler.label_batch([n.text for n in news], scheme)
-for s in samples:
-    print(s.labels)
-# {'sentiment': 'positive', 'affected_companies': ['AAPL'], 'impact_score': 0.7}
+labeled = labeler.label_records([record.to_dict() for record in records], scheme)
 ```
 
-### v1 入口（仍然能用）
+早期处理管线仍可用于规则清洗与导出：
 
 ```python
 from __init__ import FinanceNLPBuilder
 
-builder = FinanceNLPBuilder(language="en", sentiment_model="finbert")
-# ... 走 v1 的 collect/process/build 全流程
+builder = FinanceNLPBuilder(language="en", sentiment_model="rules")
+news = builder.collect_news(["AAPL"], sources=["yahoo"])
+clean = builder.clean_and_label(news, tasks=["dedup", "normalize", "sentiment"])
+builder.export_dataset(clean, filename="aapl_news", split={"train": 0.8, "test": 0.2})
 ```
 
-## 内置标签 preset
-
-| 名称 | 字段 |
-|---|---|
-| `sentiment_3way` | `sentiment`: positive / negative / neutral |
-| `event_type` | `sentiment` + `event_type` (earnings/M&A/regulatory/product/macro/other) + `affected_companies: list[str]` |
-
-自定义任何字段方案：传 `--schema-json` 给 CLI 或 `LabelScheme(fields={...})` 给库。
-支持单选（列表）、列表字段（`"list[str]"`）、浮点（`"float[0-1]"`）、整数（`"int"`）。
-
-## 设计取舍
-
-- **LLM 缺 key 直接 raise**：v2 的 LLMLabeler 强依赖 LLM；想要 fallback 用
-  v1 的 `data_processor.DataProcessor` 走规则标注。**不静默退化** —— 否则用户
-  以为拿到的是 LLM 高质量标签，实际是规则法。
-- **RSS 解析不依赖 feedparser**：用 stdlib + 正则，少一个依赖。够大多数 RSS 用，
-  Atom feed 不一定能解析。
-- **yfinance 字段名兼容**：yfinance 不同版本的 `.news` 返回字段名（title vs
-  headline，link vs url）有差异，做了兼容。
-- **批量标注串行**：v2 的 `label_batch` 不内置并发 —— 不同 LLM 服务的速率限制
-  千差万别，并发策略让调用方决定。
-- **JSON 解析 best-effort**：单选字段值不在选项里 → 设 None，不抛错；列表字段
-  不是 list → 设空列表。这样小批量里有一两条 LLM 跑歪也不影响主流程。
-
-## 项目结构
-
-```
-FinanceNLP-Dataset-Builder/
-├── __main__.py                    # v2 CLI 统一入口
-├── __init__.py                    # v1 顶层 API（FinanceNLPBuilder）
-├── scripts/                       # v2 模块
-│   ├── free_sources.py            # 免 key 数据源（yfinance/rss/synthetic）
-│   └── llm_labeler.py             # LLM 自定义标签
-├── data_collector.py              # v1：6 个付费数据源
-├── data_processor.py              # v1：去重 + 情感 + NER + 关键词
-├── dataset_builder.py             # v1：导出 JSONL/Parquet/HF
-├── examples.py                    # v1：用法示例
-├── quickstart.py                  # v1：5 分钟上手
-├── test_simple.py                 # v1：冒烟测试（imports / 模块结构）
-├── tests/                         # v2 pytest（42 个，全 mock）
-│   ├── test_free_sources.py
-│   └── test_llm_labeler.py
-├── requirements.txt
-├── .env.example
-└── README.md
-```
-
-## 测试
+## 测试与验证
 
 ```bash
-# v2 测试（mock 干净，CI 友好）
-pytest tests/ --no-cov
+# 当前主测试集
+python -m pytest
 
-# v1 冒烟
+# 早期 unittest 回归
+python tests.py
+
+# 轻量 smoke
 python test_simple.py
+
+# 真实网络 smoke；结果随 Yahoo 状态变化
+python __main__.py collect --source yfinance --ticker AAPL --max 3
 ```
 
-`tests.py`（v1 留下来的，import 路径假设包名 `finance_nlp_dataset` 但本仓库
-目录名含连字符，是错的）已知不可运行 —— 实际效用被 `test_simple.py` 替代。
+2026-07-16 本地验证：53 个 pytest、14 个早期单元测试和轻量 smoke 通过；真实 AAPL 请求返回 3 条经过相关性过滤的新闻。CI 只运行不需要网络或密钥的测试。
 
-## 已知限制
+## 研究使用建议
 
-- `fetch_yfinance_news` 调的是 Yahoo Finance 内部 API，没正式 SLA，可能被限流。
-- `fetch_rss` 不支持 Atom feed（用 `<entry>` 而非 `<item>` 的 feed）。
-- LLM 标注成本：每条样本一次调用，大规模标注（>10k 条）账单会上来。
-- LLM 输出偶尔不合规（不是有效 JSON），`label_batch(skip_errors=True)` 会把这些
-  样本的 labels 全填 None，需要自己再过一遍。
+1. 保存原始抓取结果、抓取时间、URL 和 `source_id`，不要只保存标签。
+2. 在 split 前按 URL、来源 ID 和文本相似度去重，避免数据泄漏。
+3. 固定 split seed，并把 schema、模型名和提示词版本写入产物。
+4. 对 LLM 标签做双人或规则抽样复核；连续分数需要校准，token 置信度不等于现实概率。
+5. 报告空值、解析失败、来源覆盖和过滤比例，不能只报告最终样本量。
 
-## 许可
+## License
 
-MIT
+[MIT](LICENSE)

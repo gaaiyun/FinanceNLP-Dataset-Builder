@@ -10,13 +10,12 @@ import sys
 from pathlib import Path
 from datetime import datetime, timedelta
 
-# 添加父目录到路径
-sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
 
-from finance_nlp_dataset import FinanceNLPBuilder
-from finance_nlp_dataset.data_collector import DataCollector
-from finance_nlp_dataset.data_processor import DataProcessor
-from finance_nlp_dataset.dataset_builder import DatasetBuilder
+from __init__ import FinanceNLPBuilder
+from data_collector import DataCollector
+from data_processor import DataProcessor
+from dataset_builder import DatasetBuilder
 
 
 class TestDataCollector(unittest.TestCase):
@@ -35,23 +34,10 @@ class TestDataCollector(unittest.TestCase):
         self.assertEqual(self.collector.language, "en")
         self.assertIn("finnhub", self.collector.news_sources)
     
-    def test_extract_text(self):
-        """测试文本提取"""
-        test_cases = [
-            ({"content": "test content"}, "test content"),
-            ({"text": "test text"}, "test text"),
-            ({"title": "test title", "content": "test content"}, "test title test content"),
-            ({}, ""),
-        ]
-        
-        for item, expected in test_cases:
-            result = self.collector._extract_text(item)
-            self.assertEqual(result, expected)
-
 
 class TestDataProcessor(unittest.TestCase):
     """数据处理器测试"""
-    
+
     def setUp(self):
         """测试前准备"""
         self.processor = DataProcessor(
@@ -61,6 +47,19 @@ class TestDataProcessor(unittest.TestCase):
             max_text_length=1000,
             sentiment_model="rules"
         )
+
+    def test_extract_text(self):
+        """测试统一文本提取"""
+        test_cases = [
+            ({"content": "test content"}, "test content"),
+            ({"text": "test text"}, "test text"),
+            ({"title": "test title", "content": "test content"}, "test title test content"),
+            ({}, ""),
+        ]
+
+        for item, expected in test_cases:
+            result = self.processor._extract_text(item)
+            self.assertEqual(result, expected)
     
     def test_deduplication(self):
         """测试去重功能"""
@@ -277,15 +276,15 @@ class TestFinanceNLPBuilder(unittest.TestCase):
         test_data = [
             {
                 "id": "1",
-                "content": "Apple stock rises on strong iPhone sales"
+                "content": "Apple stock rises on strong iPhone sales after the company reports record quarterly revenue"
             },
             {
                 "id": "2",
-                "content": "Apple stock rises on strong iPhone sales"  # 重复
+                "content": "Apple stock rises on strong iPhone sales after the company reports record quarterly revenue"  # 重复
             },
             {
                 "id": "3",
-                "content": "Tesla faces production challenges"
+                "content": "Tesla faces production challenges and warns that deliveries may fall during the next quarter"
             }
         ]
         
@@ -296,6 +295,7 @@ class TestFinanceNLPBuilder(unittest.TestCase):
         
         # 去重后应该少于原始数据
         self.assertLess(len(result), len(test_data))
+        self.assertGreater(len(result), 0)
         
         # 应该有情感标签
         for item in result:
